@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0E1013">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>俄羅斯方塊</title>
+<style>
+  /* ALENZA LX200 dark theme — palette lifted from the client's concept deck:
+     near-black surfaces, one Bridgestone-red accent, no second hue. */
+  :root{
+    --bg:#0E1013; --panel:#1B1E23; --panel-2:#252830;
+    --line:#2A2D33; --line-strong:#3A3E45;
+    --text:#E5E6E8; --muted:#8B8F97;
+    --accent:#D71920; --accent-dim:#7E1418;
+    --radius:6px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC","Microsoft JhengHei","Heiti TC","Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;
+    -webkit-tap-highlight-color:transparent;
+    user-select:none; -webkit-user-select:none;
+    overscroll-behavior:none; overflow:hidden;
+  }
+  .screen{display:none; height:100dvh; height:100vh; flex-direction:column}
+  .screen.is-on{display:flex}
+
+  /* ---------- chooser ---------- */
+  #screen-choose{
+    padding:24px 16px calc(16px + env(safe-area-inset-bottom));
+    gap:16px; align-items:center; justify-content:center;
+  }
+  .choose-title{font-size:19px; font-weight:600; letter-spacing:.02em}
+  .choose-hint{font-size:13px; color:var(--muted)}
+  .cards{
+    display:flex; gap:12px; width:100%; max-width:420px;
+    flex:0 1 auto; height:min(62vh, 520px); min-height:0;
+  }
+  .card{
+    flex:1; background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    padding:12px 10px; display:flex; flex-direction:column; align-items:center; gap:8px;
+    cursor:pointer; min-height:0; min-width:0;
+  }
+  .card:active{background:var(--panel-2)}
+  .card.is-last{border-color:var(--accent)}
+  /* The canvas is taken out of flow: a sized canvas would otherwise widen the
+     flex track it is meant to fit inside. */
+  .card-thumb{flex:1; min-height:0; min-width:0; width:100%; position:relative}
+  .card-thumb canvas{position:absolute; inset:0; margin:auto}
+  .card-size{font-size:16px; font-weight:600; font-variant-numeric:tabular-nums}
+  .card-name{font-size:14px; font-weight:500}
+  .card-note{font-size:11px; color:var(--muted); text-align:center; line-height:1.5}
+  .card-tag{font-size:10px; color:var(--accent); border:1px solid var(--accent); border-radius:3px; padding:1px 5px}
+
+  /* ---------- game ---------- */
+  #screen-game{padding:env(safe-area-inset-top) 8px calc(8px + env(safe-area-inset-bottom))}
+  .topstrip{display:flex; align-items:center; justify-content:space-between; height:30px; flex:0 0 auto}
+  .grid-name{font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums}
+  .link-btn{background:none; border:none; font:inherit; font-size:12px; color:var(--accent); padding:4px 6px; cursor:pointer}
+
+  .topbar{display:flex; gap:8px; align-items:stretch; flex:0 0 auto; padding-bottom:8px}
+  .slot{
+    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    padding:5px 6px; display:flex; flex-direction:column; align-items:center; gap:3px; min-width:56px;
+  }
+  .slot-label{font-size:10px; color:var(--muted)}
+  .stats{
+    flex:1; background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    padding:6px 8px; display:grid; grid-template-columns:1fr 1fr; gap:2px 8px; align-content:center;
+  }
+  .stat{display:flex; justify-content:space-between; align-items:baseline; gap:6px}
+  .stat .k{font-size:10px; color:var(--muted); white-space:nowrap}
+  .stat .v{font-size:15px; font-weight:600; font-variant-numeric:tabular-nums}
+
+  .board-wrap{flex:1; min-height:0; min-width:0; position:relative}
+  #board{
+    position:absolute; inset:0; margin:auto;
+    touch-action:none; border:1px solid var(--line-strong); border-radius:3px; display:block;
+  }
+
+  .power{flex:0 0 auto; padding:8px 0 6px}
+  .power-head{display:flex; justify-content:space-between; align-items:baseline; padding-bottom:4px}
+  .power-label{font-size:10px; color:var(--muted)}
+  .power-pct{font-size:10px; color:var(--muted); font-variant-numeric:tabular-nums}
+  .power-track{height:6px; background:#22252B; border-radius:3px; overflow:hidden}
+  .power-fill{height:100%; width:0%; background:var(--accent-dim); transition:width .08s linear}
+  .power-fill.is-ready{background:var(--accent); box-shadow:0 0 10px rgba(215,25,32,.7)}
+
+  .controls{flex:0 0 auto; display:grid; grid-template-columns:repeat(3,1fr); gap:6px}
+  .controls.is-hidden{display:none}
+  .controls button{
+    height:52px; background:var(--panel); border:1px solid var(--line-strong); border-radius:var(--radius);
+    color:var(--text); cursor:pointer; touch-action:none;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .controls button svg{width:24px; height:24px; display:block; pointer-events:none}
+  .controls button.is-down{background:var(--panel-2); border-color:var(--accent); color:var(--accent)}
+  .controls button[data-act="hard"]{color:var(--accent)}
+
+  /* ---------- overlays ---------- */
+  .overlay{
+    position:fixed; inset:0; background:rgba(6,7,9,.72);
+    display:none; align-items:center; justify-content:center; padding:24px;
+  }
+  .overlay.is-on{display:flex}
+  .sheet{
+    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    padding:20px 18px; width:100%; max-width:320px; display:flex; flex-direction:column; gap:14px;
+  }
+  .sheet h2{font-size:17px; font-weight:600}
+  .sheet-row{display:flex; justify-content:space-between; align-items:center; font-size:14px}
+  .sheet-row .v{font-weight:600; font-variant-numeric:tabular-nums}
+  .sheet-list{display:flex; flex-direction:column; gap:9px; font-size:13px; line-height:1.6}
+  .sheet-note{font-size:12px; color:var(--muted); line-height:1.6}
+  .sheet-actions{display:flex; gap:8px}
+  .sheet-actions button{
+    flex:1; height:44px; border-radius:var(--radius); font:inherit; font-size:14px; font-weight:500;
+    border:1px solid var(--line-strong); background:var(--panel); color:var(--text); cursor:pointer;
+  }
+  .sheet-actions button.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+  .switch{display:flex; justify-content:space-between; align-items:center; font-size:14px}
+  .switch input{width:20px; height:20px; accent-color:var(--accent)}
+</style>
+</head>
+<body>
+
+<!-- ============================ 選擇場地 ============================ -->
+<section id="screen-choose" class="screen is-on">
+  <div class="choose-title" data-str="chooseGrid"></div>
+  <div class="choose-hint" data-str="chooseHint"></div>
+  <div class="cards">
+    <div class="card" data-preset="short">
+      <div class="card-thumb"><canvas id="thumb-short"></canvas></div>
+      <div class="card-size">10 × 15</div>
+      <div class="card-name" data-str="gridShortName"></div>
+      <div class="card-note" data-str="gridShortNote"></div>
+      <div class="card-tag" data-str="lastUsed" hidden></div>
+    </div>
+    <div class="card" data-preset="standard">
+      <div class="card-thumb"><canvas id="thumb-standard"></canvas></div>
+      <div class="card-size">10 × 20</div>
+      <div class="card-name" data-str="gridStdName"></div>
+      <div class="card-note" data-str="gridStdNote"></div>
+      <div class="card-tag" data-str="lastUsed" hidden></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== 遊戲 ============================== -->
+<section id="screen-game" class="screen">
+  <div class="topstrip">
+    <span class="grid-name" id="grid-name"></span>
+    <button class="link-btn" id="btn-settings" data-str="settings"></button>
+  </div>
+
+  <header class="topbar">
+    <div class="slot">
+      <span class="slot-label" data-str="hold"></span>
+      <canvas id="hold-canvas"></canvas>
+    </div>
+    <div class="stats">
+      <div class="stat"><span class="k" data-str="score"></span><span class="v" id="stat-score">0</span></div>
+      <div class="stat"><span class="k" data-str="level"></span><span class="v" id="stat-level">1</span></div>
+      <div class="stat"><span class="k" data-str="lines"></span><span class="v" id="stat-lines">0</span></div>
+      <div class="stat"><span class="k" data-str="combo"></span><span class="v" id="stat-combo">0</span></div>
+    </div>
+    <div class="slot">
+      <span class="slot-label" data-str="next"></span>
+      <canvas id="next-canvas"></canvas>
+    </div>
+  </header>
+
+  <main class="board-wrap"><canvas id="board"></canvas></main>
+
+  <div class="power">
+    <div class="power-head">
+      <span class="power-label" data-str="power"></span>
+      <span class="power-pct" id="power-pct">0%</span>
+    </div>
+    <div class="power-track"><div class="power-fill" id="power-fill"></div></div>
+  </div>
+
+  <!-- Icons, not words (2026-08-17). Chinese labels move to aria-label so the
+       control still announces itself and the gesture sheet still names it. -->
+  <footer class="controls" id="controls">
+    <button data-act="rotate" data-aria="btnRotate">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="21 4 21 10 15 10"/><path d="M18.6 14.5A8 8 0 1 1 17 6.3L21 10"/>
+      </svg>
+    </button>
+    <button data-act="hold" data-aria="btnHold">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="17 2 21 6 17 10"/><path d="M3 12V10a4 4 0 0 1 4-4h14"/>
+        <polyline points="7 22 3 18 7 14"/><path d="M21 12v2a4 4 0 0 1-4 4H3"/>
+      </svg>
+    </button>
+    <button data-act="hard" data-aria="btnHard">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="6 4 12 10 18 4"/><polyline points="6 11 12 17 18 11"/><line x1="5" y1="21" x2="19" y2="21"/>
+      </svg>
+    </button>
+    <button data-act="left" data-aria="btnLeft">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="15 5 8 12 15 19"/>
+      </svg>
+    </button>
+    <button data-act="soft" data-aria="btnSoft">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="4" x2="12" y2="18"/><polyline points="6 13 12 19 18 13"/>
+      </svg>
+    </button>
+    <button data-act="right" data-aria="btnRight">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="9 5 16 12 9 19"/>
+      </svg>
+    </button>
+  </footer>
+</section>
+
+<!-- ============================ 遊戲結束 ============================ -->
+<div class="overlay" id="overlay-over">
+  <div class="sheet">
+    <h2 data-str="gameOver"></h2>
+    <div class="sheet-row"><span data-str="finalScore"></span><span class="v" id="over-score">0</span></div>
+    <div class="sheet-row"><span data-str="lines"></span><span class="v" id="over-lines">0</span></div>
+    <div class="sheet-row"><span data-str="maxCombo"></span><span class="v" id="over-combo">0</span></div>
+    <div class="sheet-row"><span data-str="timeSurvived"></span><span class="v" id="over-time">0:00</span></div>
+    <div class="sheet-actions">
+      <button id="btn-change" data-str="changeGrid"></button>
+      <button class="primary" id="btn-again" data-str="playAgain"></button>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== 設定 ============================== -->
+<div class="overlay" id="overlay-settings">
+  <div class="sheet">
+    <h2 data-str="settings"></h2>
+    <label class="switch">
+      <span data-str="showButtons"></span>
+      <input type="checkbox" id="toggle-buttons" checked>
+    </label>
+    <h2 data-str="gestureTitle" style="font-size:15px"></h2>
+    <div class="sheet-list">
+      <div data-str="gestureTap"></div>
+      <div data-str="gestureDrag"></div>
+      <div data-str="gestureDown"></div>
+      <div data-str="gestureHold"></div>
+    </div>
+    <p class="sheet-note" data-str="gestureNote"></p>
+    <div class="sheet-actions">
+      <button class="primary" id="btn-close-settings" data-str="close"></button>
+    </div>
+  </div>
+</div>
+
+<script src="config.js"></script>
+<script src="pieces.js"></script>
+<script src="engine.js"></script>
+<script src="render.js"></script>
+<script src="input.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
