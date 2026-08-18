@@ -57,8 +57,11 @@ function seededRng(seed) {
   };
 }
 
+/* Defaults to the first configured preset, so removing or renaming one does
+   not silently break every test that just wants "a game". */
 function freshGame(presetKey) {
-  return Engine.createGame(CONFIG.GRID_PRESETS[presetKey || 'standard'], seededRng(42));
+  const key = presetKey || Object.keys(CONFIG.GRID_PRESETS)[0];
+  return Engine.createGame(CONFIG.GRID_PRESETS[key], seededRng(42));
 }
 
 function clearBoard(g) {
@@ -297,29 +300,43 @@ check('hard drop cannot pass through a stack', () => {
 
 /* --- 6. The power (掃底) --------------------------------------------------- */
 
-group('power — bottom sweep');
+group('power — 掃底, fired by the player');
 
-check('three consecutive clears charge and fire the power', () => {
+check('line clears no longer fire the power', () => {
   const g = freshGame();
   clearBoard(g);
-  clearRows(g, 1);   // combo 0
-  clearRows(g, 1);   // combo 1
-  ok(!g.powerCharged, 'not charged at combo 1');
-
-  fillBottomRows(g, 1);
-  parkPiece(g);
-  api.lockPiece(g);
-  // clearing -> finishLineClear sets combo 2 -> charges -> startPower
-  let steps = 100;
-  while (g.state === 'clearing' && steps-- > 0) Engine.tick(g, 16.67, {});
-  eq(g.state, 'power', 'power state should start at combo 2');
-  eq(g.combo, CONFIG.POWER_COMBO_TRIGGER, 'combo at trigger');
+  clearRows(g, 1);
+  clearRows(g, 1);
+  clearRows(g, 1);
+  eq(g.combo, 2, 'combo reached the old trigger value');
+  eq(g.state, 'playing', 'but nothing auto-fires any more');
+  eq(g.powerUses, 0, 'no charge spent');
 });
 
-check('the sweep removes the bottom rows and drops the stack onto the floor', () => {
+check('the power is locked before POWER_UNLOCK_MS and ready after', () => {
   const g = freshGame();
   clearBoard(g);
-  // A marker just above the sweep zone, plus junk inside it.
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS - 100;
+  eq(Engine.powerReady(g), false, 'still locked at 14.9s');
+  eq(Engine.firePower(g), false, 'firing early does nothing');
+  eq(g.state, 'playing', 'state untouched');
+
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS;
+  eq(Engine.powerReady(g), true, 'ready at exactly 15s');
+});
+
+check('the unlock is driven by the clock through tick()', () => {
+  const g = freshGame();
+  clearBoard(g);
+  let steps = 0;
+  while (!Engine.powerReady(g) && steps++ < 2000) Engine.tick(g, 100, {});
+  ok(Engine.powerReady(g), 'tick() should unlock the power');
+  ok(g.elapsedMs >= CONFIG.POWER_UNLOCK_MS, 'unlocked at the right moment');
+});
+
+check('firing sweeps the bottom rows and drops the stack onto the floor', () => {
+  const g = freshGame();
+  clearBoard(g);
   const sweepTop = g.totalRows - CONFIG.POWER_ROWS;
   g.board[sweepTop - 1][0] = 'T';
   for (let i = 0; i < CONFIG.POWER_ROWS; i++) g.board[g.totalRows - 1 - i][5] = 'Z';
@@ -327,67 +344,149 @@ check('the sweep removes the bottom rows and drops the stack onto the floor', ()
   g.level = 1;
   g.score = 0;
   g.lines = 7;
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS;
   parkPiece(g);
-  Engine.startPower(g);
+  ok(Engine.firePower(g), 'fire should be accepted');
   settle(g);
 
-  eq(g.score, CONFIG.POWER_SCORE_BONUS, 'flat power bonus at level 1');
+  eq(g.score, CONFIG.POWER_SCORE_BONUS, 'flat bonus');
   eq(g.lines, 7, 'power rows must NOT count as lines');
-  // Like a 4-row line clear: the swept rows vanish and everything above falls 4.
+  eq(g.powerUses, 1, 'one charge spent');
   eq(g.board[g.totalRows - 1][0], 'T', 'the marker should land on the floor');
   eq(g.board[g.totalRows - 1][5], null, 'the swept junk should be gone');
-  for (let i = 0; i < CONFIG.POWER_ROWS; i++) {
-    ok(g.board[i].every((c) => c === null), 'row ' + i + ' at the top should be empty');
-  }
 });
 
-check('the survival timer charges the power on its own', () => {
+check('the bonus is FLAT — not multiplied by level', () => {
   const g = freshGame();
   clearBoard(g);
-  g.level = 1;
-  let steps = 0;
-  while (g.state === 'playing' && steps < 20000) {
-    Engine.tick(g, 100, {});
-    steps++;
-    if (g.powerTimeMs >= CONFIG.POWER_TIME_TRIGGER_MS) break;
-  }
-  ok(g.powerCharged || g.state === 'power', 'power should charge from the timer');
-});
-
-check('firing resets both charge sources', () => {
-  const g = freshGame();
-  clearBoard(g);
-  g.powerTimeMs = CONFIG.POWER_TIME_TRIGGER_MS;
+  g.level = 3;
+  g.score = 0;
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS;
   parkPiece(g);
-  Engine.startPower(g);
+  Engine.firePower(g);
   settle(g);
-  eq(g.powerTimeMs, 0, 'timer reset');
-  eq(g.powerCharged, false, 'charge flag reset');
-  eq(g.state, 'playing', 'back to play');
+  eq(g.score, CONFIG.POWER_SCORE_BONUS, 'level 3 must pay the same 300');
 });
 
-check('the power meter reports the nearer of the two sources', () => {
+check('a cooldown blocks an immediate second fire, then lets it through', () => {
   const g = freshGame();
-  g.combo = 1;                 // 1 of 2 => 50%
-  g.powerTimeMs = 0;
-  eq(Engine.powerProgress(g), 0.5, 'combo-driven progress');
-  g.powerTimeMs = CONFIG.POWER_TIME_TRIGGER_MS * 0.75;
-  eq(Engine.powerProgress(g), 0.75, 'timer overtakes combo');
+  clearBoard(g);
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS;
+  parkPiece(g);
+  Engine.firePower(g);
+  settle(g);
+  eq(Engine.powerReady(g), false, 'on cooldown right after firing');
+  eq(Engine.firePower(g), false, 'a second tap is ignored');
+
+  let steps = 0;
+  while (!Engine.powerReady(g) && steps++ < 500) Engine.tick(g, 100, {});
+  eq(Engine.powerReady(g), true, 'ready again after the cooldown');
+  ok(Engine.firePower(g), 'the second charge fires');
+  settle(g);
+  eq(g.powerUses, 2, 'two charges spent');
 });
 
-/* --- 7. Board presets & game over ----------------------------------------- */
+check('only POWER_MAX_USES charges exist per game', () => {
+  const g = freshGame();
+  clearBoard(g);
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS;
+  parkPiece(g);
+  for (let i = 0; i < CONFIG.POWER_MAX_USES; i++) {
+    Engine.firePower(g);
+    settle(g);
+    g.powerCooldownMs = 0;
+  }
+  eq(g.powerUses, CONFIG.POWER_MAX_USES, 'both charges spent');
+  eq(Engine.powerReady(g), false, 'no third charge');
+  eq(Engine.firePower(g), false, 'firing a third time is refused');
+  eq(Engine.powerUsesLeft(g), 0, 'uses left reads zero');
+});
+
+check('the meter fills toward the unlock', () => {
+  const g = freshGame();
+  clearBoard(g);
+  g.elapsedMs = 0;
+  eq(Engine.powerProgress(g), 0, 'empty at the start');
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS / 2;
+  eq(Engine.powerProgress(g), 0.5, 'half way');
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS * 2;
+  eq(Engine.powerProgress(g), 1, 'capped at full');
+});
+
+group('the 60-second clock');
+
+check('a new game starts with a full clock', () => {
+  const g = freshGame();
+  eq(g.timeLeftMs, CONFIG.GAME_DURATION_MS, 'time left');
+  eq(g.overReason, null, 'no ending yet');
+});
+
+check('running out of time ends the game with overReason "time"', () => {
+  const g = freshGame();
+  clearBoard(g);
+  g.timeLeftMs = 200;
+  let steps = 0;
+  while (g.state !== 'over' && steps++ < 100) Engine.tick(g, 100, {});
+  eq(g.state, 'over', 'game state');
+  eq(g.overReason, 'time', 'ending reason');
+  eq(g.timeLeftMs, 0, 'clock clamped at zero');
+});
+
+check('topping out reports overReason "topout", not "time"', () => {
+  const g = freshGame();
+  clearBoard(g);
+  for (let y = 1; y <= 2; y++) for (let x = 3; x <= 6; x++) g.board[y][x] = 'I';
+  parkPiece(g);
+  api.lockPiece(g);
+  settle(g);
+  eq(g.state, 'over', 'game state');
+  eq(g.overReason, 'topout', 'ending reason');
+});
+
+check('the clock PAUSES during the power animation', () => {
+  const g = freshGame();
+  clearBoard(g);
+  g.elapsedMs = CONFIG.POWER_UNLOCK_MS;
+  parkPiece(g);
+  Engine.firePower(g);
+  eq(g.state, 'power', 'sweeping');
+  const before = g.timeLeftMs;
+  for (let i = 0; i < 10 && g.state === 'power'; i++) Engine.tick(g, 16.67, {});
+  eq(g.timeLeftMs, before, 'the countdown must not run during the sweep');
+});
+
+check('the clock runs during a line-clear animation', () => {
+  const g = freshGame();
+  clearBoard(g);
+  fillBottomRows(g, 1);
+  parkPiece(g);
+  api.lockPiece(g);
+  eq(g.state, 'clearing', 'clearing');
+  const before = g.timeLeftMs;
+  Engine.tick(g, 50, {});
+  ok(g.timeLeftMs < before, 'the countdown keeps running while rows clear');
+});
+
 
 group('presets & game over');
 
-check('both presets build a board of the right size', () => {
-  const short = Engine.createGame(CONFIG.GRID_PRESETS.short, seededRng(1));
-  const std = Engine.createGame(CONFIG.GRID_PRESETS.standard, seededRng(1));
-  eq(short.visibleRows, 15, 'short rows');
-  eq(std.visibleRows, 20, 'standard rows');
-  eq(short.board.length, 15 + CONFIG.HIDDEN_ROWS, 'short board array height');
-  eq(std.board.length, 20 + CONFIG.HIDDEN_ROWS, 'standard board array height');
-  eq(short.cols, 10, 'short cols');
-  eq(std.cols, 10, 'standard cols');
+check('every configured preset builds a board of the right size', () => {
+  const keys = Object.keys(CONFIG.GRID_PRESETS);
+  ok(keys.length >= 1, 'at least one preset must exist');
+  keys.forEach((key) => {
+    const preset = CONFIG.GRID_PRESETS[key];
+    const g = Engine.createGame(preset, seededRng(1));
+    eq(g.cols, preset.cols, key + ' cols');
+    eq(g.visibleRows, preset.rows, key + ' visible rows');
+    eq(g.board.length, preset.rows + CONFIG.HIDDEN_ROWS, key + ' board array height');
+    eq(g.board[0].length, preset.cols, key + ' row width');
+  });
+});
+
+check('10x20 is gone — 10x15 is the only grid', () => {
+  const keys = Object.keys(CONFIG.GRID_PRESETS);
+  eq(keys.length, 1, 'preset count');
+  eq(CONFIG.GRID_PRESETS[keys[0]].rows, 15, 'the remaining preset is 15 rows');
 });
 
 check('a blocked spawn ends the game', () => {

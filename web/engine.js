@@ -61,15 +61,25 @@ function createGame(preset, rng) {
     lockResets: 0,
     grounded: false,
 
-    powerTimeMs: 0,
-    powerCharged: false,
+    // Power: unlocks on the clock, fired by the player, capped per game.
+    elapsedMs: 0,
+    powerUses: 0,
+    powerCooldownMs: 0,
+    powerAnnounced: false,
+    lastWarnSec: null,
     powerAnim: 0,
     powerRows: [],      // rows being swept, for the render flash
+
+    timeLeftMs: CONFIG.GAME_DURATION_MS,
+    overReason: null,   // 'time' | 'topout'
 
     clearAnim: 0,
     clearingRows: [],
 
     state: 'playing',   // playing | clearing | power | over
+    // Things that just happened, drained once per frame by main.js. The engine
+    // stays pure — it names events, it does not make noise.
+    events: [],
     stats: { maxCombo: 0, timeMs: 0, powerFires: 0 },
   };
   for (let i = 0; i < CONFIG.NEXT_QUEUE + 1; i++) refillQueue(g);
@@ -122,12 +132,14 @@ function spawn(g) {
   g.grounded = false;
   if (collides(g, piece.type, piece.rot, piece.x, piece.y)) {
     g.current = piece;
-    gameOver(g);          // block out
+    gameOver(g, 'topout');   // block out
   }
 }
 
-function gameOver(g) {
+function gameOver(g, reason) {
   g.state = 'over';
+  g.overReason = reason || 'topout';
+  g.events.push('gameOver');
 }
 
 /* Successful move/rotate refreshes the lock timer, up to the reset cap. */
@@ -146,6 +158,7 @@ function tryMove(g, dx, dy) {
   if (collides(g, c.type, c.rot, c.x + dx, c.y + dy)) return false;
   c.x += dx;
   c.y += dy;
+  if (dx !== 0) g.events.push('move');
   onPieceMoved(g);
   if (!collides(g, c.type, c.rot, c.x, c.y + 1)) g.grounded = false;
   return true;
@@ -166,6 +179,7 @@ function tryRotate(g, dir) {
       c.rot = to;
       c.x = nx;
       c.y = ny;
+      g.events.push('rotate');
       onPieceMoved(g);
       if (!collides(g, c.type, c.rot, c.x, c.y + 1)) g.grounded = false;
       return true;
@@ -187,6 +201,7 @@ function hardDrop(g) {
   const target = ghostY(g);
   const dropped = target - g.current.y;
   if (dropped > 0) g.score += dropped * 2;
+  g.events.push('hardDrop');
   g.current.y = target;
   lockPiece(g);
   return true;
@@ -204,7 +219,7 @@ function holdPiece(g) {
     g.lockTimer = 0;
     g.lockResets = 0;
     g.grounded = false;
-    if (collides(g, g.current.type, 0, g.current.x, g.current.y)) gameOver(g);
+    if (collides(g, g.current.type, 0, g.current.x, g.current.y)) gameOver(g, 'topout');
   } else {
     spawn(g);
     g.holdUsed = true;   // spawn() does not know about hold; re-assert
@@ -226,8 +241,9 @@ function lockPiece(g) {
   }
   g.current = null;
   g.holdUsed = false;
+  g.events.push('lock');
 
-  if (allHidden) { gameOver(g); return; }   // lock out
+  if (allHidden) { gameOver(g, 'topout'); return; }   // lock out
 
   const full = [];
   for (let y = 0; y < g.totalRows; y++) {
@@ -264,27 +280,26 @@ function finishLineClear(g) {
   if (g.combo > 0) points += 50 * g.combo * g.level;
   if (g.combo > g.stats.maxCombo) g.stats.maxCombo = g.combo;
 
+  g.events.push(n >= 4 ? 'tetris' : (n === 3 ? 'clear3' : 'clear1'));
   g.score += points;
   g.lines += n;
   g.level = Math.min(CONFIG.LEVEL_CAP, 1 + Math.floor(g.lines / CONFIG.LINES_PER_LEVEL));
-
-  if (g.combo >= CONFIG.POWER_COMBO_TRIGGER) g.powerCharged = true;
 
   g.state = 'playing';
   afterPlacement(g);
 }
 
-/* Between one piece locking and the next spawning: the power gets first call. */
+/* Between one piece locking and the next spawning. The power no longer takes a
+   turn here — the player fires it, not the game (deck spec, 2026-08-18). */
 function afterPlacement(g) {
   if (g.state === 'over') return;
-  if (g.powerCharged) { startPower(g); return; }
   spawn(g);
 }
 
 /* --- the power: 掃底 / bottom sweep --------------------------------------- */
 
 function startPower(g) {
-  g.powerCharged = false;
+  g.events.push('powerFire');
   g.state = 'power';
   g.powerAnim = CONFIG.POWER_ANIM_MS;
   g.powerRows = [];
@@ -300,11 +315,12 @@ function finishPower(g) {
     g.board.splice(g.totalRows - 1, 1);
     g.board.unshift(new Array(g.cols).fill(null));
   }
-  g.score += CONFIG.POWER_SCORE_BONUS * g.level;
+  g.score += CONFIG.POWER_SCORE_BONUS;      // flat, NOT x level (deck: 舒適加成 +300)
+  g.powerUses++;
+  g.powerCooldownMs = CONFIG.POWER_COOLDOWN_MS;
   g.stats.powerFires++;
   // Power rows are NOT lines: no level progress, no combo, no back-to-back change.
   g.powerRows = [];
-  g.powerTimeMs = 0;
   g.powerAnim = 0;
   g.state = 'playing';
 
@@ -324,22 +340,23 @@ function tick(g, dt, input) {
   const softDrop = !!(input && input.softDrop);
 
   if (g.state === 'clearing') {
-    g.stats.timeMs += dt;
+    advanceClock(g, dt);
+    if (g.state === 'over') return;
     g.clearAnim -= dt;
     if (g.clearAnim <= 0) finishLineClear(g);
     return;
   }
 
   if (g.state === 'power') {
+    // The countdown PAUSES for the sweep animation (deck: 動畫期間建議暫停倒數).
     g.stats.timeMs += dt;
     g.powerAnim -= dt;
     if (g.powerAnim <= 0) finishPower(g);
     return;
   }
 
-  g.stats.timeMs += dt;
-  g.powerTimeMs += dt;
-  if (g.powerTimeMs >= CONFIG.POWER_TIME_TRIGGER_MS) g.powerCharged = true;
+  advanceClock(g, dt);
+  if (g.state === 'over') return;
 
   if (!g.current) { spawn(g); if (g.state === 'over') return; }
 
@@ -364,26 +381,75 @@ function tick(g, dt, input) {
     g.lockTimer += dt;
     if (g.lockTimer >= CONFIG.LOCK_DELAY_MS) {
       lockPiece(g);
-      return;                         // state may now be clearing / power / over
+      return;                         // state may now be clearing / over
     }
   } else {
     g.grounded = false;
     g.lockTimer = 0;
   }
+}
 
-  // A timer-charged power fires mid-fall, without waiting for the piece to land.
-  if (g.powerCharged && g.state === 'playing') startPower(g);
+/* The 60-second clock. Runs while playing and clearing, never during the
+   power animation. Hitting zero ends the game — that is the normal ending. */
+function advanceClock(g, dt) {
+  g.stats.timeMs += dt;
+  g.elapsedMs += dt;
+  if (g.powerCooldownMs > 0) g.powerCooldownMs = Math.max(0, g.powerCooldownMs - dt);
+  if (!g.powerAnnounced && g.elapsedMs >= CONFIG.POWER_UNLOCK_MS && g.powerUses === 0) {
+    g.powerAnnounced = true;
+    g.events.push('powerReady');
+  }
+  // Last ten seconds: one tick per whole second.
+  const secs = Math.ceil(g.timeLeftMs / 1000);
+  if (secs <= 10 && secs > 0 && secs !== g.lastWarnSec) {
+    g.lastWarnSec = secs;
+    g.events.push('warning');
+  }
+  g.timeLeftMs -= dt;
+  if (g.timeLeftMs <= 0) {
+    g.timeLeftMs = 0;
+    gameOver(g, 'time');
+  }
+}
+
+/* --- the power: fired by the player ---------------------------------------- */
+
+function powerReady(g) {
+  return g.state === 'playing'
+    && g.elapsedMs >= CONFIG.POWER_UNLOCK_MS
+    && g.powerUses < CONFIG.POWER_MAX_USES
+    && g.powerCooldownMs <= 0;
+}
+
+function firePower(g) {
+  if (!powerReady(g)) return false;
+  startPower(g);
+  return true;
 }
 
 /* --- read-only helpers for the UI ----------------------------------------- */
 
+/* Hand over everything that happened since the last call, and clear the queue. */
+function drainEvents(g) {
+  if (!g.events.length) return null;
+  const out = g.events.slice();
+  g.events.length = 0;
+  return out;
+}
+
 function powerProgress(g) {
-  const byCombo = Math.max(0, g.combo) / CONFIG.POWER_COMBO_TRIGGER;
-  const byTime = g.powerTimeMs / CONFIG.POWER_TIME_TRIGGER_MS;
-  return Math.max(0, Math.min(1, Math.max(byCombo, byTime)));
+  if (g.elapsedMs >= CONFIG.POWER_UNLOCK_MS && g.powerCooldownMs > 0) {
+    return 1 - g.powerCooldownMs / CONFIG.POWER_COOLDOWN_MS;   // cooldown refill
+  }
+  return Math.max(0, Math.min(1, g.elapsedMs / CONFIG.POWER_UNLOCK_MS));
+}
+
+function powerUsesLeft(g) {
+  return Math.max(0, CONFIG.POWER_MAX_USES - g.powerUses);
 }
 
 const Engine = {
   createGame, tick, tryMove, tryRotate, hardDrop, holdPiece, ghostY,
-  powerProgress, gravityMsForLevel, collides, lockPiece, startPower,
+  powerProgress, powerUsesLeft, powerReady, firePower, drainEvents,
+  gravityMsForLevel, collides, lockPiece, startPower,
 };

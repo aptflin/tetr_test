@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>音效試聽 — 俄羅斯方塊</title>
+<style>
+  :root{
+    --bg:#0E1013; --panel:#1B1E23; --panel-2:#252830;
+    --line:#2A2D33; --line-strong:#3A3E45;
+    --text:#E5E6E8; --muted:#8B8F97; --accent:#D71920;
+    --radius:6px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--text); min-height:100vh; padding:20px 16px 60px;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
+    -webkit-font-smoothing:antialiased; -webkit-tap-highlight-color:transparent;
+  }
+  .wrap{max-width:720px; margin:0 auto}
+  h1{font-size:20px; font-weight:600; margin-bottom:6px}
+  .sub{font-size:13px; color:var(--muted); line-height:1.7; margin-bottom:18px}
+  .note{
+    background:var(--panel); border:1px solid var(--line); border-left:2px solid var(--accent);
+    border-radius:var(--radius); padding:12px 14px; font-size:12px; color:var(--muted);
+    line-height:1.7; margin-bottom:20px;
+  }
+
+  .kits{display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:20px}
+  .kit{
+    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    padding:12px 10px; text-align:center; cursor:pointer;
+  }
+  .kit.is-on{border-color:var(--accent); background:linear-gradient(0deg,rgba(215,25,32,.12),rgba(215,25,32,.12)),var(--panel)}
+  .kit-name{font-size:14px; font-weight:600; margin-bottom:4px}
+  .kit-desc{font-size:11px; color:var(--muted); line-height:1.5}
+
+  .bar{display:flex; gap:8px; align-items:center; margin-bottom:16px; flex-wrap:wrap}
+  button{
+    font:inherit; color:var(--text); background:var(--panel); cursor:pointer;
+    border:1px solid var(--line-strong); border-radius:var(--radius); padding:9px 14px; font-size:13px;
+  }
+  button:active{background:var(--panel-2)}
+  button.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+  .vol{display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); margin-left:auto}
+  input[type=range]{width:120px; accent-color:var(--accent)}
+
+  table{width:100%; border-collapse:collapse}
+  th{
+    text-align:left; font-size:11px; color:var(--muted); font-weight:500;
+    padding:8px 6px; border-bottom:1px solid var(--line);
+  }
+  td{padding:6px; border-bottom:1px solid var(--line); vertical-align:middle}
+  .ev-name{font-size:14px; font-weight:500}
+  .ev-when{font-size:11px; color:var(--muted); margin-top:2px; line-height:1.5}
+  .play{width:100%; padding:10px 6px; font-size:12px}
+  .play.hero{border-color:var(--accent); color:#fff}
+  td.col{width:74px}
+  .legend{font-size:11px; color:var(--muted); margin-top:18px; line-height:1.8}
+  code{background:var(--panel-2); padding:1px 5px; border-radius:3px; font-size:11px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>音效試聽</h1>
+  <p class="sub">
+    三組完整音效包。每一組都是一致的個性，不是隨機變化 —— 選一組，整個遊戲的聲音就會協調。<br>
+    點任何按鈕試聽。決定後告訴我要哪一組（也可以混搭，例如「A 組但用 C 的 lock」）。
+  </p>
+
+  <div class="note">
+    <strong>關於參考 tetr.io：</strong>這些是我從零合成的原創音效，不是複製 tetr.io 的配樂 —— 他們的音樂有版權。
+    我參考的是「功能性風格」：短、乾淨、合成器音色、每個操作都有即時回饋。<br>
+    全部用 Web Audio API 即時合成，沒有任何音檔，所以沒有授權問題、體積是零、每個參數都能調。
+  </div>
+
+  <div class="kits" id="kits"></div>
+
+  <div class="bar">
+    <button class="primary" id="play-seq">▶ 播放一段模擬遊戲</button>
+    <button id="play-all">播放全部音效</button>
+    <label class="vol">音量 <input type="range" id="vol" min="0" max="100" value="70"></label>
+  </div>
+
+  <table>
+    <thead>
+      <tr><th>事件</th><th class="col">A 街機</th><th class="col">B 沉穩</th><th class="col">C 機械</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <p class="legend">
+    <strong>A 街機 Arcade</strong> — 明亮、方波、經典掌上遊戲機的感覺。最好辨識，最「遊戲」。<br>
+    <strong>B 沉穩 Premium</strong> — 低頻、經過濾波、柔和起音。配合 ALENZA 的深色汽車調性，像高級車的介面音。<br>
+    <strong>C 機械 Mechanical</strong> — 以雜訊為主的觸感音，像實體按鍵和機械開關。最有「手感」。<br>
+    掃底大絕（<code>powerFire</code>）三組都是重頭戲：輪胎滾動的低頻 + 掃過的白噪音。
+  </p>
+</div>
+
+<script>
+/* =============================================================================
+   Original SFX, synthesised live. No samples, no files, nothing copied.
+   Every sound is a few oscillators and a noise burst through an envelope, so
+   the whole kit costs zero bytes of download and every value here is tunable.
+   ========================================================================== */
+
+let AC = null;
+const master = { gain: 0.7 };
+function ctx() {
+  if (!AC) {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (AC.state === 'suspended') AC.resume();
+  return AC;
+}
+
+/* One shaped oscillator. `f1` sweeps the pitch, `filter` adds a lowpass. */
+function tone(o) {
+  const ac = ctx();
+  const t0 = ac.currentTime + (o.delay || 0);
+  const dur = o.dur || 0.08;
+  const osc = ac.createOscillator();
+  const g = ac.createGain();
+  osc.type = o.type || 'square';
+  osc.frequency.setValueAtTime(o.f0, t0);
+  if (o.f1 && o.f1 !== o.f0) {
+    if (o.glide === 'exp') osc.frequency.exponentialRampToValueAtTime(Math.max(1, o.f1), t0 + dur);
+    else osc.frequency.linearRampToValueAtTime(o.f1, t0 + dur);
+  }
+  if (o.detune) osc.detune.setValueAtTime(o.detune, t0);
+
+  const peak = (o.gain === undefined ? 0.3 : o.gain) * master.gain;
+  const atk = o.attack === undefined ? 0.004 : o.attack;
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + atk);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+  let node = osc;
+  if (o.filter) {
+    const f = ac.createBiquadFilter();
+    f.type = o.filterType || 'lowpass';
+    f.frequency.setValueAtTime(o.filter, t0);
+    if (o.filterTo) f.frequency.exponentialRampToValueAtTime(Math.max(40, o.filterTo), t0 + dur);
+    f.Q.value = o.q || 1;
+    node.connect(f); node = f;
+  }
+  node.connect(g).connect(ac.destination);
+  osc.start(t0); osc.stop(t0 + dur + 0.02);
+}
+
+/* Filtered noise — the basis of clicks, thuds and the tyre sweep. */
+function noise(o) {
+  const ac = ctx();
+  const t0 = ac.currentTime + (o.delay || 0);
+  const dur = o.dur || 0.08;
+  const frames = Math.max(1, Math.ceil(ac.sampleRate * dur));
+  const buf = ac.createBuffer(1, frames, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < frames; i++) data[i] = Math.random() * 2 - 1;
+
+  const src = ac.createBufferSource(); src.buffer = buf;
+  const f = ac.createBiquadFilter();
+  f.type = o.filterType || 'bandpass';
+  f.frequency.setValueAtTime(o.f0 || 1200, t0);
+  if (o.f1) f.frequency.exponentialRampToValueAtTime(Math.max(40, o.f1), t0 + dur);
+  f.Q.value = o.q === undefined ? 1 : o.q;
+
+  const g = ac.createGain();
+  const peak = (o.gain === undefined ? 0.25 : o.gain) * master.gain;
+  const atk = o.attack === undefined ? 0.003 : o.attack;
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + atk);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+  src.connect(f).connect(g).connect(ac.destination);
+  src.start(t0); src.stop(t0 + dur + 0.02);
+}
+
+const seq = (notes, make) => notes.forEach(make);
+
+/* --- Kit A: Arcade — bright square waves, classic handheld ---------------- */
+const A = {
+  move:       () => tone({ f0: 220, dur: 0.03, type: 'square', gain: 0.16 }),
+  rotate:     () => tone({ f0: 380, f1: 460, dur: 0.045, type: 'square', gain: 0.18 }),
+  softDrop:   () => tone({ f0: 160, dur: 0.025, type: 'square', gain: 0.10 }),
+  hardDrop:   () => { tone({ f0: 420, f1: 90, dur: 0.09, type: 'sawtooth', gain: 0.22, glide: 'exp' });
+                      noise({ f0: 900, f1: 200, dur: 0.08, gain: 0.16 }); },
+  lock:       () => tone({ f0: 130, dur: 0.05, type: 'square', gain: 0.18 }),
+  clear1:     () => seq([523, 659], (f, i) => tone({ f0: f, dur: 0.09, type: 'square', gain: 0.2, delay: i * 0.055 })),
+  clear3:     () => seq([523, 659, 784], (f, i) => tone({ f0: f, dur: 0.1, type: 'square', gain: 0.21, delay: i * 0.05 })),
+  tetris:     () => { seq([523, 659, 784, 1047], (f, i) => tone({ f0: f, dur: 0.13, type: 'square', gain: 0.24, delay: i * 0.06 }));
+                      tone({ f0: 1047, dur: 0.3, type: 'triangle', gain: 0.16, delay: 0.24 }); },
+  powerReady: () => seq([784, 1047], (f, i) => tone({ f0: f, dur: 0.16, type: 'triangle', gain: 0.22, delay: i * 0.1 })),
+  powerFire:  () => { noise({ f0: 300, f1: 3500, dur: 0.55, gain: 0.3, q: 0.8 });
+                      tone({ f0: 90, f1: 46, dur: 0.7, type: 'sawtooth', gain: 0.26, filter: 400, glide: 'exp' });
+                      seq([523, 784, 1047], (f, i) => tone({ f0: f, dur: 0.2, type: 'square', gain: 0.16, delay: 0.3 + i * 0.07 })); },
+  warning:    () => tone({ f0: 880, dur: 0.07, type: 'square', gain: 0.2 }),
+  gameOver:   () => seq([523, 415, 330, 262], (f, i) => tone({ f0: f, dur: 0.22, type: 'square', gain: 0.22, delay: i * 0.13 })),
+};
+
+/* --- Kit B: Premium — low, filtered, soft attack. Fits the dark theme ----- */
+const B = {
+  move:       () => tone({ f0: 180, dur: 0.05, type: 'sine', gain: 0.2, filter: 900, attack: 0.008 }),
+  rotate:     () => tone({ f0: 300, f1: 340, dur: 0.07, type: 'triangle', gain: 0.2, filter: 1400, attack: 0.008 }),
+  softDrop:   () => tone({ f0: 120, dur: 0.04, type: 'sine', gain: 0.12, filter: 600 }),
+  hardDrop:   () => { tone({ f0: 180, f1: 55, dur: 0.16, type: 'sine', gain: 0.3, glide: 'exp' });
+                      noise({ f0: 500, f1: 120, dur: 0.13, gain: 0.12, filterType: 'lowpass' }); },
+  lock:       () => { tone({ f0: 98, dur: 0.09, type: 'sine', gain: 0.24, filter: 500 });
+                      noise({ f0: 2200, dur: 0.02, gain: 0.05 }); },
+  clear1:     () => seq([392, 523], (f, i) => tone({ f0: f, dur: 0.22, type: 'sine', gain: 0.22, filter: 2000, attack: 0.012, delay: i * 0.07 })),
+  clear3:     () => seq([392, 523, 659], (f, i) => tone({ f0: f, dur: 0.26, type: 'sine', gain: 0.22, filter: 2400, attack: 0.012, delay: i * 0.07 })),
+  tetris:     () => { seq([262, 392, 523, 784], (f, i) => tone({ f0: f, dur: 0.4, type: 'sine', gain: 0.24, filter: 2600, attack: 0.015, delay: i * 0.075 }));
+                      tone({ f0: 65, dur: 0.5, type: 'sine', gain: 0.22 }); },
+  powerReady: () => { seq([523, 784], (f, i) => tone({ f0: f, dur: 0.4, type: 'sine', gain: 0.2, filter: 2600, attack: 0.02, delay: i * 0.12 }));
+                      tone({ f0: 131, dur: 0.5, type: 'sine', gain: 0.14 }); },
+  powerFire:  () => { tone({ f0: 70, f1: 38, dur: 1.0, type: 'sine', gain: 0.34, glide: 'exp' });
+                      noise({ f0: 220, f1: 1800, dur: 0.7, gain: 0.2, q: 0.6, filterType: 'lowpass' });
+                      noise({ f0: 2600, f1: 500, dur: 0.5, gain: 0.1, delay: 0.18 });
+                      tone({ f0: 392, dur: 0.5, type: 'sine', gain: 0.14, filter: 1800, attack: 0.03, delay: 0.35 });
+                      tone({ f0: 523, dur: 0.5, type: 'sine', gain: 0.12, filter: 1800, attack: 0.03, delay: 0.42 }); },
+  warning:    () => tone({ f0: 587, dur: 0.14, type: 'sine', gain: 0.2, filter: 2000, attack: 0.01 }),
+  gameOver:   () => seq([392, 330, 262, 196], (f, i) => tone({ f0: f, dur: 0.45, type: 'sine', gain: 0.22, filter: 1600, attack: 0.02, delay: i * 0.16 })),
+};
+
+/* --- Kit C: Mechanical — noise-based, tactile, like real switches --------- */
+const C = {
+  move:       () => noise({ f0: 2600, dur: 0.022, gain: 0.2, q: 3 }),
+  rotate:     () => { noise({ f0: 1800, f1: 3200, dur: 0.04, gain: 0.2, q: 2 });
+                      tone({ f0: 520, dur: 0.03, type: 'triangle', gain: 0.1 }); },
+  softDrop:   () => noise({ f0: 1400, dur: 0.018, gain: 0.12, q: 3 }),
+  hardDrop:   () => { noise({ f0: 1600, f1: 160, dur: 0.14, gain: 0.3, q: 0.7 });
+                      tone({ f0: 110, f1: 48, dur: 0.16, type: 'triangle', gain: 0.24, glide: 'exp' }); },
+  lock:       () => { noise({ f0: 900, dur: 0.035, gain: 0.24, q: 1.6 });
+                      tone({ f0: 150, dur: 0.05, type: 'triangle', gain: 0.14 }); },
+  clear1:     () => { noise({ f0: 700, f1: 3000, dur: 0.2, gain: 0.22, q: 0.9 });
+                      tone({ f0: 440, f1: 660, dur: 0.18, type: 'triangle', gain: 0.14 }); },
+  clear3:     () => { noise({ f0: 600, f1: 4200, dur: 0.3, gain: 0.24, q: 0.8 });
+                      seq([440, 587, 740], (f, i) => tone({ f0: f, dur: 0.16, type: 'triangle', gain: 0.15, delay: i * 0.06 })); },
+  tetris:     () => { noise({ f0: 400, f1: 5200, dur: 0.45, gain: 0.28, q: 0.7 });
+                      tone({ f0: 82, dur: 0.5, type: 'triangle', gain: 0.24 });
+                      seq([440, 587, 740, 880], (f, i) => tone({ f0: f, dur: 0.2, type: 'triangle', gain: 0.16, delay: i * 0.07 })); },
+  powerReady: () => { noise({ f0: 3000, dur: 0.05, gain: 0.16, q: 4 });
+                      seq([660, 880], (f, i) => tone({ f0: f, dur: 0.2, type: 'triangle', gain: 0.2, delay: 0.06 + i * 0.1 })); },
+  powerFire:  () => { // tyre: low roll + grit + a long release of air
+                      tone({ f0: 85, f1: 40, dur: 1.1, type: 'sawtooth', gain: 0.3, filter: 300, filterTo: 90, glide: 'exp' });
+                      noise({ f0: 180, f1: 900, dur: 0.9, gain: 0.26, q: 0.5, filterType: 'lowpass' });
+                      noise({ f0: 5000, f1: 800, dur: 0.6, gain: 0.14, delay: 0.1 });
+                      noise({ f0: 1200, dur: 0.05, gain: 0.3, q: 1.2, delay: 0.02 }); },
+  warning:    () => noise({ f0: 3400, dur: 0.05, gain: 0.2, q: 5 }),
+  gameOver:   () => { noise({ f0: 1200, f1: 120, dur: 0.7, gain: 0.24, q: 0.6 });
+                      seq([220, 175, 131], (f, i) => tone({ f0: f, dur: 0.4, type: 'triangle', gain: 0.2, delay: i * 0.16 })); },
+};
+
+const KITS = { A, B, C };
+const KIT_META = [
+  { id: 'A', name: 'A 街機', desc: '明亮方波<br>經典掌機感' },
+  { id: 'B', name: 'B 沉穩', desc: '低頻濾波<br>高級車介面' },
+  { id: 'C', name: 'C 機械', desc: '雜訊觸感<br>實體按鍵感' },
+];
+
+const EVENTS = [
+  { id: 'move',       name: '移動',       when: '左右移動方塊（最常聽到，必須很小聲）' },
+  { id: 'rotate',     name: '旋轉',       when: '輕點畫面或按 ↶' },
+  { id: 'softDrop',   name: '加速下落',   when: '按住 ↓ 或向下拖曳' },
+  { id: 'hardDrop',   name: '瞬降',       when: '按 ⏬，方塊直接落底' },
+  { id: 'lock',       name: '方塊固定',   when: '方塊停住、變成堆疊的一部分' },
+  { id: 'clear1',     name: '消除 1–2 行', when: '一般消行' },
+  { id: 'clear3',     name: '消除 3 行',   when: '比較大的消除' },
+  { id: 'tetris',     name: '消除 4 行',   when: 'Tetris！最大的一般成就' },
+  { id: 'powerReady', name: '掃底就緒',   when: '第 15 秒解鎖，按鈕變紅' },
+  { id: 'powerFire',  name: '掃底發動 ★', when: '輪胎滾過去 — 整個活動的重頭戲', hero: true },
+  { id: 'warning',    name: '倒數警告',   when: '剩 10 秒，每秒一次' },
+  { id: 'gameOver',   name: '遊戲結束',   when: '時間到或疊到頂' },
+];
+
+let current = 'B';
+
+const kitsEl = document.getElementById('kits');
+KIT_META.forEach((k) => {
+  const d = document.createElement('div');
+  d.className = 'kit' + (k.id === current ? ' is-on' : '');
+  d.innerHTML = '<div class="kit-name">' + k.name + '</div><div class="kit-desc">' + k.desc + '</div>';
+  d.onclick = () => {
+    current = k.id;
+    [...kitsEl.children].forEach((c, i) => c.classList.toggle('is-on', KIT_META[i].id === k.id));
+    KITS[k.id].powerReady();
+  };
+  kitsEl.appendChild(d);
+});
+
+const rows = document.getElementById('rows');
+EVENTS.forEach((ev) => {
+  const tr = document.createElement('tr');
+  const label = document.createElement('td');
+  label.innerHTML = '<div class="ev-name">' + ev.name + '</div><div class="ev-when">' + ev.when + '</div>';
+  tr.appendChild(label);
+  ['A', 'B', 'C'].forEach((kid) => {
+    const td = document.createElement('td');
+    td.className = 'col';
+    const b = document.createElement('button');
+    b.className = 'play' + (ev.hero ? ' hero' : '');
+    b.textContent = '▶ ' + kid;
+    b.onclick = () => { current = kid;
+      [...kitsEl.children].forEach((c, i) => c.classList.toggle('is-on', KIT_META[i].id === kid));
+      KITS[kid][ev.id](); };
+    td.appendChild(b);
+    tr.appendChild(td);
+  });
+  rows.appendChild(tr);
+});
+
+document.getElementById('vol').oninput = (e) => { master.gain = e.target.value / 100; };
+
+document.getElementById('play-all').onclick = () => {
+  const k = KITS[current];
+  EVENTS.forEach((ev, i) => setTimeout(() => k[ev.id](), i * 700));
+};
+
+/* A short scripted round, so the kit can be judged in context rather than
+   one sound at a time — which is how it will actually be heard. */
+document.getElementById('play-seq').onclick = () => {
+  const k = KITS[current];
+  const script = [
+    [0, 'move'], [130, 'move'], [260, 'rotate'], [420, 'move'],
+    [560, 'hardDrop'], [700, 'lock'],
+    [900, 'move'], [1030, 'rotate'], [1180, 'hardDrop'], [1320, 'lock'], [1420, 'clear1'],
+    [1900, 'move'], [2030, 'rotate'], [2180, 'hardDrop'], [2320, 'lock'], [2420, 'tetris'],
+    [3200, 'powerReady'],
+    [3900, 'powerFire'],
+    [5200, 'warning'], [6200, 'warning'], [7200, 'warning'],
+    [8200, 'gameOver'],
+  ];
+  script.forEach(([t, id]) => setTimeout(() => k[id](), t));
+};
+</script>
+</body>
+</html>

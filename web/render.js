@@ -2,6 +2,27 @@
    render.js — all canvas drawing. Reads game state, never changes it.
    ========================================================================== */
 
+/* --- art assets ------------------------------------------------------------
+   Sprites are optional. Nothing waits for them: cells draw as flat colours
+   until an image lands, then upgrade on the next frame. A missing or broken
+   file simply never upgrades — that is the fallback, and it is silent. */
+
+const sprites = { I: null, O: null, T: null, S: null, Z: null, J: null, L: null, tire: null };
+
+function loadAssets(onReady) {
+  const declared = CONFIG.ASSETS.pieces || [];
+  const want = declared
+    .filter((t) => PIECE_TYPES.indexOf(t) !== -1)
+    .map((t) => [t, CONFIG.ASSETS.pieceDir + t + '.png'])
+    .concat([['tire', CONFIG.ASSETS.tire]]);
+  want.forEach(([key, src]) => {
+    const img = new Image();
+    img.onload = () => { sprites[key] = img; if (onReady) onReady(key); };
+    img.onerror = () => { sprites[key] = null; };
+    img.src = src;
+  });
+}
+
 /* Size a canvas for the device pixel ratio so blocks stay crisp on retina. */
 function setupCanvas(canvas, cssW, cssH) {
   const dpr = window.devicePixelRatio || 1;
@@ -19,14 +40,20 @@ function cellSizeFor(cols, rows, availW, availH) {
   return Math.max(8, Math.floor(Math.min(availW / cols, availH / rows)));
 }
 
-/* One block. Flat fill, 1px darker edge, 1px gap — no gradients, no gloss. */
-function drawCell(ctx, px, py, size, color, alpha) {
+/* One block. Uses the piece sprite when one has loaded, else a flat fill with a
+   1px edge — no gradients, no gloss. `type` may be omitted (thumbnails). */
+function drawCell(ctx, px, py, size, color, alpha, type) {
   ctx.globalAlpha = alpha === undefined ? 1 : alpha;
-  ctx.fillStyle = color;
-  ctx.fillRect(px, py, size - 1, size - 1);
-  ctx.strokeStyle = CONFIG.COLORS.cellEdge;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(px + 0.5, py + 0.5, size - 2, size - 2);
+  const sprite = type ? sprites[type] : null;
+  if (sprite) {
+    ctx.drawImage(sprite, px, py, size - 1, size - 1);
+  } else {
+    ctx.fillStyle = color;
+    ctx.fillRect(px, py, size - 1, size - 1);
+    ctx.strokeStyle = CONFIG.COLORS.cellEdge;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px + 0.5, py + 0.5, size - 2, size - 2);
+  }
   ctx.globalAlpha = 1;
 }
 
@@ -39,7 +66,7 @@ function drawGhostCell(ctx, px, py, size) {
 
 /* --- the playfield -------------------------------------------------------- */
 
-function drawBoard(ctx, g, cell) {
+function drawBoard(ctx, g, cell, eraseTo) {
   const w = g.cols * cell;
   const h = g.visibleRows * cell;
   const top = CONFIG.HIDDEN_ROWS;   // board row index of the first visible row
@@ -59,7 +86,7 @@ function drawBoard(ctx, g, cell) {
   for (let y = top; y < g.totalRows; y++) {
     for (let x = 0; x < g.cols; x++) {
       const type = g.board[y][x];
-      if (type) drawCell(ctx, x * cell, (y - top) * cell, cell, CONFIG.COLORS[type]);
+      if (type) drawCell(ctx, x * cell, (y - top) * cell, cell, CONFIG.COLORS[type], 1, type);
     }
   }
 
@@ -87,30 +114,97 @@ function drawBoard(ctx, g, cell) {
     }
     cells.forEach(([cx, cy]) => {
       const y = c.y + cy;
-      if (y >= top) drawCell(ctx, (c.x + cx) * cell, (y - top) * cell, cell, CONFIG.COLORS[c.type]);
+      if (y >= top) drawCell(ctx, (c.x + cx) * cell, (y - top) * cell, cell, CONFIG.COLORS[c.type], 1, c.type);
     });
   }
 
-  // The power sweep: three flashes across the animation.
-  if (g.state === 'power' && g.powerRows.length) {
-    const t = 1 - Math.max(0, g.powerAnim) / CONFIG.POWER_ANIM_MS;
-    const pulse = Math.abs(Math.sin(t * Math.PI * 3));
-    ctx.globalAlpha = 0.25 + 0.6 * pulse;
-    ctx.fillStyle = CONFIG.COLORS.flash;
-    g.powerRows.forEach((y) => ctx.fillRect(0, (y - top) * cell, w, cell));
-    ctx.globalAlpha = 0.35 * pulse;
-    ctx.fillStyle = CONFIG.COLORS.powerGlow;
-    ctx.fillRect(0, 0, w, h);
-    ctx.globalAlpha = 1;
+  // The power sweep. Only the ERASE happens here — it has to be clipped to the
+  // board. The tire and its ripples are drawn on the full-screen overlay
+  // (drawFx) so they pass OVER the HUD and buttons instead of being cut off at
+  // the board's edge. `eraseTo` is the tire's leading edge in board pixels.
+  if (g.state === 'power' && g.powerRows.length && eraseTo !== null && eraseTo !== undefined) {
+    const zoneTop = (g.powerRows[g.powerRows.length - 1] - top) * cell;
+    const zoneH = g.powerRows.length * cell;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, zoneTop, Math.max(0, Math.min(w, eraseTo)), zoneH);
+    ctx.clip();
+    ctx.fillStyle = CONFIG.COLORS.boardBg;
+    ctx.fillRect(0, zoneTop, w, zoneH);
+    ctx.restore();
   }
 }
 
-/* --- hold / next previews ------------------------------------------------- */
+/* Where the tire is right now, in overlay (screen) pixels. boardLeft/boardTop
+   are the board canvas's offset inside the game screen. The tire crosses the
+   WHOLE screen, not just the board, because it is drawn on top of everything. */
+function powerGeometry(g, cell, boardLeft, boardTop, viewW) {
+  const t = 1 - Math.max(0, g.powerAnim) / CONFIG.POWER_ANIM_MS;
+  const top = CONFIG.HIDDEN_ROWS;
+  const zoneTop = (g.powerRows[g.powerRows.length - 1] - top) * cell;
+  const zoneH = g.powerRows.length * cell;
+  const radius = (zoneH / 2) * (CONFIG.TIRE_SCALE || 1);
+  const startX = -radius * 1.2;
+  const endX = viewW + radius * 1.2;
+  const cx = startX + t * (endX - startX);
+  return {
+    t, cx, radius,
+    cy: boardTop + zoneTop + zoneH / 2,
+    eraseTo: cx - boardLeft,          // leading edge, in board pixels
+  };
+}
 
-/* Draw pieces centred in a small canvas. `types` may hold nulls. */
-function drawPreview(ctx, types, boxW, boxH, cell) {
+/* The overlay: tire + ripples, above every other element. */
+function drawFx(ctx, viewW, viewH, sweep) {
+  ctx.clearRect(0, 0, viewW, viewH);
+  if (!sweep) return;
+  const { cx, cy, radius, t } = sweep;
+
+  // quiet ripples trailing behind
+  ctx.strokeStyle = CONFIG.COLORS.powerGlow;
+  ctx.lineWidth = 2;
+  for (let i = 1; i <= 3; i++) {
+    if (t <= 0.12 * i) continue;
+    ctx.globalAlpha = Math.max(0, 0.5 - i * 0.13);
+    ctx.beginPath();
+    ctx.arc(cx - radius * 1.3 * i, cy, radius * (0.5 + 0.45 * i), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // the tire, rotating by the distance it has travelled
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((cx + radius * 1.2) / radius);
+  if (sprites.tire) {
+    ctx.drawImage(sprites.tire, -radius, -radius, radius * 2, radius * 2);
+  } else {
+    ctx.fillStyle = '#17181B';
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#8B8F97';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos((i * 2 * Math.PI) / 3) * radius * 0.85,
+                 Math.sin((i * 2 * Math.PI) / 3) * radius * 0.85);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/* --- NEXT previews -------------------------------------------------------- */
+
+/* Draw pieces centred in a small canvas. `types` may hold nulls.
+   `horizontal` lays the slots out left-to-right instead of top-to-bottom. */
+function drawPreview(ctx, types, boxW, boxH, cell, horizontal) {
   ctx.clearRect(0, 0, boxW, boxH);
-  const slotH = boxH / types.length;
+  const slots = Math.max(1, types.length);
+  const slotW = horizontal ? boxW / slots : boxW;
+  const slotH = horizontal ? boxH : boxH / slots;
 
   types.forEach((type, i) => {
     if (!type) return;
@@ -122,10 +216,12 @@ function drawPreview(ctx, types, boxW, boxH, cell) {
     });
     const wCells = maxX - minX + 1;
     const hCells = maxY - minY + 1;
-    const ox = (boxW - wCells * cell) / 2 - minX * cell;
-    const oy = i * slotH + (slotH - hCells * cell) / 2 - minY * cell;
+    const slotX = horizontal ? i * slotW : 0;
+    const slotY = horizontal ? 0 : i * slotH;
+    const ox = slotX + (slotW - wCells * cell) / 2 - minX * cell;
+    const oy = slotY + (slotH - hCells * cell) / 2 - minY * cell;
     cells.forEach(([cx, cy]) => {
-      drawCell(ctx, ox + cx * cell, oy + cy * cell, cell, CONFIG.COLORS[type]);
+      drawCell(ctx, ox + cx * cell, oy + cy * cell, cell, CONFIG.COLORS[type], 1, type);
     });
   });
 }
@@ -162,8 +258,9 @@ function drawGridThumb(ctx, cols, rows, cssW, cssH) {
   ];
   rowsOfSample.forEach((cells, depth) => {
     cells.forEach(([x, t]) =>
-      drawCell(ctx, ox + x * cell, oy + (rows - 1 - depth) * cell, cell, CONFIG.COLORS[t]));
+      drawCell(ctx, ox + x * cell, oy + (rows - 1 - depth) * cell, cell, CONFIG.COLORS[t], 1, t));
   });
 }
 
-const Render = { setupCanvas, cellSizeFor, drawBoard, drawPreview, drawGridThumb };
+const Render = { setupCanvas, cellSizeFor, drawBoard, drawPreview, drawGridThumb,
+                 powerGeometry, drawFx, loadAssets, sprites };

@@ -7,9 +7,10 @@
      tap          -> rotate CW
      drag L/R     -> move, quantised to whole cells
      drag down    -> soft drop, and left/right keeps working at the same time
-     long press   -> hold piece
      hard drop    -> BUTTON ONLY. The double-tap gesture was removed, which
                      also removed the rotate-then-undo trick it needed.
+     hold         -> REMOVED 2026-08-18 with the 保留 slot. Engine.holdPiece
+                     still exists; rebinding it is one line here.
    ========================================================================== */
 
 function createInput(canvas, hooks) {
@@ -22,8 +23,6 @@ function createInput(canvas, hooks) {
     id: null, x0: 0, y0: 0, t0: 0,
     dragging: false,     // the finger has travelled far enough to be a drag
     movedCells: 0,       // horizontal cells applied so far this drag
-    longPressTimer: null,
-    consumed: false,     // a long press already handled this pointer
   };
 
   function act(fn) {
@@ -64,14 +63,21 @@ function createInput(canvas, hooks) {
   }
 
   function bindButtons(root) {
+    // Five controls: ↶ ← → ↓ ⏬. There is no hold button and no hold gesture
+    // (removed 2026-08-18). Every lookup is optional so a layout change can
+    // drop a control without breaking the rest.
     const find = (act) => root.querySelector('[data-act="' + act + '"]');
+    const onHold = (act, down, up) => { const el = find(act); if (el) bindHold(el, down, up); };
+    const onRepeat = (act, fn) => { const el = find(act); if (el) bindRepeat(el, fn); };
 
-    bindRepeat(find('left'), () => act((g) => Engine.tryMove(g, -1, 0)));
-    bindRepeat(find('right'), () => act((g) => Engine.tryMove(g, 1, 0)));
-    bindHold(find('rotate'), () => act((g) => Engine.tryRotate(g, 1)));
-    bindHold(find('hold'), () => act((g) => Engine.holdPiece(g)));
-    bindHold(find('hard'), () => act((g) => Engine.hardDrop(g)));
-    bindHold(find('soft'), () => { state.softDrop = true; }, () => { state.softDrop = false; });
+    onRepeat('left', () => act((g) => Engine.tryMove(g, -1, 0)));
+    onRepeat('right', () => act((g) => Engine.tryMove(g, 1, 0)));
+    onRepeat('soft-step', () => act((g) => Engine.tryMove(g, 0, 1)));
+    // ↶ in the mockup is counter-clockwise; tap-to-rotate stays clockwise, so
+    // between them the player can reach any orientation in one step.
+    onHold('rotate', () => act((g) => Engine.tryRotate(g, -1)));
+    onHold('hard', () => act((g) => Engine.hardDrop(g)));
+    onHold('soft', () => { state.softDrop = true; }, () => { state.softDrop = false; });
   }
 
   /* --- gestures ---------------------------------------------------------- */
@@ -86,17 +92,10 @@ function createInput(canvas, hooks) {
     touch.t0 = performance.now();
     touch.dragging = false;
     touch.movedCells = 0;
-    touch.consumed = false;
-    touch.longPressTimer = setTimeout(() => {
-      if (!touch.dragging) {
-        act((g) => Engine.holdPiece(g));
-        touch.consumed = true;
-      }
-    }, CONFIG.LONG_PRESS_MS);
   }
 
   function onMove(e) {
-    if (e.pointerId !== touch.id || touch.consumed) return;
+    if (e.pointerId !== touch.id) return;
     e.preventDefault();
     const dx = e.clientX - touch.x0;
     const dy = e.clientY - touch.y0;
@@ -104,7 +103,6 @@ function createInput(canvas, hooks) {
     if (!touch.dragging) {
       if (Math.abs(dx) < CONFIG.DRAG_START_PX && Math.abs(dy) < CONFIG.DRAG_START_PX) return;
       touch.dragging = true;
-      clearTimeout(touch.longPressTimer);
     }
 
     // No axis lock: both axes are read from the same drag, every move. A player
@@ -121,17 +119,16 @@ function createInput(canvas, hooks) {
   function onUp(e) {
     if (e.pointerId !== touch.id) return;
     e.preventDefault();
-    clearTimeout(touch.longPressTimer);
     state.softDrop = false;
 
     const dt = performance.now() - touch.t0;
     const dist = Math.hypot(e.clientX - touch.x0, e.clientY - touch.y0);
-    const wasTap = !touch.consumed && !touch.dragging &&
+    const wasTap = !touch.dragging &&
                    dt <= CONFIG.TAP_MAX_MS && dist <= CONFIG.TAP_MAX_PX;
 
     touch.id = null;
     touch.dragging = false;
-    if (!wasTap) { touch.consumed = false; return; }
+    if (!wasTap) return;
 
     // With the double tap gone, a tap rotates and nothing has to wait to find
     // out whether a second tap is coming.
@@ -143,7 +140,6 @@ function createInput(canvas, hooks) {
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', (e) => {
     if (e.pointerId !== touch.id) return;
-    clearTimeout(touch.longPressTimer);
     touch.id = null;
     touch.dragging = false;
     state.softDrop = false;
@@ -158,7 +154,6 @@ function createInput(canvas, hooks) {
         ArrowUp:    () => act((g) => Engine.tryRotate(g, 1)),
         KeyZ:       () => act((g) => Engine.tryRotate(g, -1)),
         Space:      () => act((g) => Engine.hardDrop(g)),
-        KeyC:       () => act((g) => Engine.holdPiece(g)),
       };
       if (e.code === 'ArrowDown') { state.softDrop = true; e.preventDefault(); return; }
       if (map[e.code]) { e.preventDefault(); map[e.code](); }
@@ -172,8 +167,6 @@ function createInput(canvas, hooks) {
     state.softDrop = false;
     touch.id = null;
     touch.dragging = false;
-    touch.consumed = false;
-    clearTimeout(touch.longPressTimer);
   }
 
   return { state, bindButtons, bindKeys, reset };

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
 <meta name="theme-color" content="#0E1013">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>俄羅斯方塊</title>
@@ -18,7 +19,10 @@
     --radius:6px;
   }
   *{box-sizing:border-box;margin:0;padding:0}
-  html,body{height:100%}
+  html,body{
+    height:100%; overscroll-behavior:none;
+    -webkit-text-size-adjust:100%; text-size-adjust:100%;  /* stop iOS inflating text */
+  }
   body{
     background:var(--bg); color:var(--text);
     font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC","Microsoft JhengHei","Heiti TC","Segoe UI",sans-serif;
@@ -27,7 +31,10 @@
     user-select:none; -webkit-user-select:none;
     overscroll-behavior:none; overflow:hidden;
   }
-  .screen{display:none; height:100dvh; height:100vh; flex-direction:column}
+  /* Order matters: the fallback comes FIRST so a browser that understands dvh
+     overrides it. Reversed, 100vh wins and includes the space behind the
+     mobile address bar — which pushes the button row off the bottom. */
+  .screen{display:none; height:100vh; height:100dvh; flex-direction:column}
   .screen.is-on{display:flex}
 
   /* ---------- chooser ---------- */
@@ -58,49 +65,135 @@
   .card-tag{font-size:10px; color:var(--accent); border:1px solid var(--accent); border-radius:3px; padding:1px 5px}
 
   /* ---------- game ---------- */
-  #screen-game{padding:env(safe-area-inset-top) 8px calc(8px + env(safe-area-inset-bottom))}
-  .topstrip{display:flex; align-items:center; justify-content:space-between; height:30px; flex:0 0 auto}
-  .grid-name{font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums}
+  #screen-game{
+    position:relative;
+    padding-top:env(safe-area-inset-top);
+    padding-bottom:calc(8px + env(safe-area-inset-bottom));
+    padding-left:max(8px, env(safe-area-inset-left));
+    padding-right:max(8px, env(safe-area-inset-right));
+  }
+  .topstrip{display:flex; align-items:center; justify-content:space-between; height:26px; flex:0 0 auto}
+  .grid-name{font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums}
   .link-btn{background:none; border:none; font:inherit; font-size:12px; color:var(--accent); padding:4px 6px; cursor:pointer}
 
-  .topbar{display:flex; gap:8px; align-items:stretch; flex:0 0 auto; padding-bottom:8px}
-  .slot{
-    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
-    padding:5px 6px; display:flex; flex-direction:column; align-items:center; gap:3px; min-width:56px;
+  /* deck slide 4: 剩餘 00:43 left, 1,260 分 right, one line */
+  .clockbar{
+    flex:0 0 auto; display:flex; align-items:center; justify-content:space-between;
+    gap:8px; padding:2px 2px 8px;
   }
-  .slot-label{font-size:10px; color:var(--muted)}
-  .stats{
-    flex:1; background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
-    padding:6px 8px; display:grid; grid-template-columns:1fr 1fr; gap:2px 8px; align-content:center;
-  }
-  .stat{display:flex; justify-content:space-between; align-items:baseline; gap:6px}
-  .stat .k{font-size:10px; color:var(--muted); white-space:nowrap}
-  .stat .v{font-size:15px; font-weight:600; font-variant-numeric:tabular-nums}
+  .clock{font-size:15px; color:var(--text); font-variant-numeric:tabular-nums}
+  .clock .k{font-size:11px; color:var(--muted); margin-right:5px}
+  .clock.is-urgent{color:var(--accent)}
+  .score{font-size:21px; font-weight:600; font-variant-numeric:tabular-nums}
+  .score .k{font-size:11px; color:var(--muted); font-weight:400; margin-left:4px}
 
+  .playfield{flex:1; min-height:0; display:flex}
   .board-wrap{flex:1; min-height:0; min-width:0; position:relative}
   #board{
     position:absolute; inset:0; margin:auto;
     touch-action:none; border:1px solid var(--line-strong); border-radius:3px; display:block;
   }
+  /* NEXT sits inside the clock bar, between the timer and the score. */
+  .next-inline{display:flex; align-items:center; gap:6px; min-width:0}
+  .next-inline canvas{display:block}
+  .slot-label{font-size:10px; color:var(--muted); flex:0 0 auto; letter-spacing:.04em}
 
+  /* Full-screen effects layer: the tire rolls over the HUD and the buttons. */
+  #fx-canvas{
+    position:absolute; inset:0; z-index:40; pointer-events:none; display:block;
+  }
+
+  /* one element, three faces: locked bar / ready pill / spent */
   .power{flex:0 0 auto; padding:8px 0 6px}
-  .power-head{display:flex; justify-content:space-between; align-items:baseline; padding-bottom:4px}
-  .power-label{font-size:10px; color:var(--muted)}
-  .power-pct{font-size:10px; color:var(--muted); font-variant-numeric:tabular-nums}
-  .power-track{height:6px; background:#22252B; border-radius:3px; overflow:hidden}
-  .power-fill{height:100%; width:0%; background:var(--accent-dim); transition:width .08s linear}
-  .power-fill.is-ready{background:var(--accent); box-shadow:0 0 10px rgba(215,25,32,.7)}
+  .power-btn{
+    width:100%; min-height:44px; display:flex; align-items:center; justify-content:center; gap:8px;
+    background:var(--panel); border:1px solid var(--line-strong); border-radius:var(--radius);
+    color:var(--muted); font:inherit; font-size:13px; cursor:default; padding:6px 10px;
+    position:relative; overflow:hidden; touch-action:none;
+  }
+  .power-btn .fill{
+    position:absolute; left:0; top:0; bottom:0; width:0%;
+    background:var(--accent-dim); opacity:.5; transition:width .1s linear;
+  }
+  .power-btn .label, .power-btn .uses, .power-btn img{position:relative; z-index:1}
+  .power-btn .uses{font-size:11px; color:var(--muted)}
+  .power-btn img{width:22px; height:22px; object-fit:contain}
+  .power-btn.is-ready{
+    border-color:var(--accent); color:#fff; font-weight:600; cursor:pointer;
+    background:linear-gradient(0deg, rgba(215,25,32,.18), rgba(215,25,32,.18)), var(--panel);
+    box-shadow:0 0 14px rgba(215,25,32,.35);
+  }
+  .power-btn.is-ready .uses{color:#F0B9BB}
+  .power-btn.is-ready:active{background:var(--accent); box-shadow:none}
+  .power-btn.is-spent{opacity:.45}
 
-  .controls{flex:0 0 auto; display:grid; grid-template-columns:repeat(3,1fr); gap:6px}
+  /* Tire-impact shake. Two layers on purpose: the whole screen lurches, and
+     the board lurches FURTHER, so the grid moves against the buttons and HUD.
+     A single-layer shake has no stationary reference and reads as nothing.
+     ⚠️ There is deliberately NO prefers-reduced-motion media query here. The
+     owner requires the hit to be visible on every device under every setting
+     (2026-08-18); adding one would silently delete it for some players. */
+  #screen-game.is-shaking{ animation:tire-hit var(--shake-ms,480ms) cubic-bezier(.36,.07,.19,.97) 1 }
+  #screen-game.is-shaking .board-wrap{
+    animation:tire-hit-board var(--shake-ms,480ms) cubic-bezier(.36,.07,.19,.97) 1;
+  }
+  /* Snap out in ~8% of the run, then four decaying swings. Fast attack is what
+     makes a hit feel like a hit rather than a slide. */
+  @keyframes tire-hit{
+    0%   { transform:translateX(0) rotate(0) }
+    8%   { transform:translateX(var(--shake-px,26px)) rotate(var(--shake-tilt,0.7deg)) }
+    26%  { transform:translateX(calc(var(--shake-px,26px) * -0.55)) rotate(calc(var(--shake-tilt,0.7deg) * -0.5)) }
+    46%  { transform:translateX(calc(var(--shake-px,26px) * 0.32)) rotate(calc(var(--shake-tilt,0.7deg) * 0.28)) }
+    66%  { transform:translateX(calc(var(--shake-px,26px) * -0.17)) rotate(calc(var(--shake-tilt,0.7deg) * -0.14)) }
+    84%  { transform:translateX(calc(var(--shake-px,26px) * 0.07)) rotate(0) }
+    100% { transform:translateX(0) rotate(0) }
+  }
+  @keyframes tire-hit-board{
+    0%   { transform:translateX(0) }
+    8%   { transform:translateX(calc(var(--shake-px,26px) * var(--shake-board,0.65))) }
+    26%  { transform:translateX(calc(var(--shake-px,26px) * var(--shake-board,0.65) * -0.55)) }
+    46%  { transform:translateX(calc(var(--shake-px,26px) * var(--shake-board,0.65) * 0.32)) }
+    66%  { transform:translateX(calc(var(--shake-px,26px) * var(--shake-board,0.65) * -0.17)) }
+    84%  { transform:translateX(calc(var(--shake-px,26px) * var(--shake-board,0.65) * 0.07)) }
+    100% { transform:translateX(0) }
+  }
+
+  /* Red impact wash sweeping in from the left, fired TOGETHER with the shake
+     (not as a substitute) so the hit reads even on a small screen. */
+  #screen-game::after{
+    content:''; position:absolute; inset:0; pointer-events:none; opacity:0; z-index:30;
+    background:radial-gradient(circle at 0% 55%, rgba(215,25,32,.65), rgba(215,25,32,.15) 45%, transparent 70%);
+  }
+  #screen-game.is-impact::after{ animation:impact-flash 300ms ease-out 1 }
+  @keyframes impact-flash{
+    0%   { opacity:0 }
+    14%  { opacity:1 }
+    100% { opacity:0 }
+  }
+
+  .controls{flex:0 0 auto; display:grid; grid-template-columns:repeat(5,1fr); gap:6px}
   .controls.is-hidden{display:none}
   .controls button{
     height:52px; background:var(--panel); border:1px solid var(--line-strong); border-radius:var(--radius);
     color:var(--text); cursor:pointer; touch-action:none;
     display:flex; align-items:center; justify-content:center;
   }
-  .controls button svg{width:24px; height:24px; display:block; pointer-events:none}
+  .controls button svg{width:23px; height:23px; display:block; pointer-events:none}
   .controls button.is-down{background:var(--panel-2); border-color:var(--accent); color:var(--accent)}
   .controls button[data-act="hard"]{color:var(--accent)}
+
+  /* Portrait game. A short landscape viewport leaves no room for the board,
+     so ask for the phone back rather than shipping a broken screen. */
+  #rotate-hint{
+    display:none; position:fixed; inset:0; z-index:100; background:var(--bg);
+    flex-direction:column; align-items:center; justify-content:center; gap:14px;
+    text-align:center; padding:24px;
+  }
+  #rotate-hint .icon{font-size:44px; line-height:1}
+  #rotate-hint p{font-size:15px; color:var(--muted); line-height:1.7}
+  @media (orientation: landscape) and (max-height: 520px){
+    #rotate-hint{display:flex}
+  }
 
   /* ---------- overlays ---------- */
   .overlay{
@@ -129,6 +222,11 @@
 </head>
 <body>
 
+<div id="rotate-hint">
+  <div class="icon">📱</div>
+  <p data-str="rotateHint"></p>
+</div>
+
 <!-- ============================ 選擇場地 ============================ -->
 <section id="screen-choose" class="screen is-on">
   <div class="choose-title" data-str="chooseGrid"></div>
@@ -141,13 +239,6 @@
       <div class="card-note" data-str="gridShortNote"></div>
       <div class="card-tag" data-str="lastUsed" hidden></div>
     </div>
-    <div class="card" data-preset="standard">
-      <div class="card-thumb"><canvas id="thumb-standard"></canvas></div>
-      <div class="card-size">10 × 20</div>
-      <div class="card-name" data-str="gridStdName"></div>
-      <div class="card-note" data-str="gridStdNote"></div>
-      <div class="card-tag" data-str="lastUsed" hidden></div>
-    </div>
   </div>
 </section>
 
@@ -158,50 +249,38 @@
     <button class="link-btn" id="btn-settings" data-str="settings"></button>
   </div>
 
-  <header class="topbar">
-    <div class="slot">
-      <span class="slot-label" data-str="hold"></span>
-      <canvas id="hold-canvas"></canvas>
-    </div>
-    <div class="stats">
-      <div class="stat"><span class="k" data-str="score"></span><span class="v" id="stat-score">0</span></div>
-      <div class="stat"><span class="k" data-str="level"></span><span class="v" id="stat-level">1</span></div>
-      <div class="stat"><span class="k" data-str="lines"></span><span class="v" id="stat-lines">0</span></div>
-      <div class="stat"><span class="k" data-str="combo"></span><span class="v" id="stat-combo">0</span></div>
-    </div>
-    <div class="slot">
+  <!-- one bar: 剩餘時間 | Next | 分數 -->
+  <div class="clockbar">
+    <span class="clock" id="clock"><span class="k" data-str="timeLeft"></span><span id="clock-value">1:00</span></span>
+    <span class="next-inline">
       <span class="slot-label" data-str="next"></span>
       <canvas id="next-canvas"></canvas>
-    </div>
-  </header>
-
-  <main class="board-wrap"><canvas id="board"></canvas></main>
-
-  <div class="power">
-    <div class="power-head">
-      <span class="power-label" data-str="power"></span>
-      <span class="power-pct" id="power-pct">0%</span>
-    </div>
-    <div class="power-track"><div class="power-fill" id="power-fill"></div></div>
+    </span>
+    <span class="score"><span id="stat-score">0</span><span class="k" data-str="points"></span></span>
   </div>
 
-  <!-- Icons, not words (2026-08-17). Chinese labels move to aria-label so the
-       control still announces itself and the gesture sheet still names it. -->
+  <div class="playfield">
+    <div class="board-wrap"><canvas id="board"></canvas></div>
+  </div>
+
+  <!-- The tire is drawn here, above every other element, so it is never
+       clipped by the board's edge. Purely decorative; no pointer events. -->
+  <canvas id="fx-canvas"></canvas>
+
+  <div class="power">
+    <button class="power-btn" id="power-btn" type="button">
+      <span class="fill" id="power-fill"></span>
+      <img id="power-tire" alt="" hidden>
+      <span class="label" id="power-label"></span>
+      <span class="uses" id="power-uses"></span>
+    </button>
+  </div>
+
+  <!-- deck slide 4 shows ↶ ← → ↓ ; the hard drop stays at the owner's request -->
   <footer class="controls" id="controls">
     <button data-act="rotate" data-aria="btnRotate">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="21 4 21 10 15 10"/><path d="M18.6 14.5A8 8 0 1 1 17 6.3L21 10"/>
-      </svg>
-    </button>
-    <button data-act="hold" data-aria="btnHold">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="17 2 21 6 17 10"/><path d="M3 12V10a4 4 0 0 1 4-4h14"/>
-        <polyline points="7 22 3 18 7 14"/><path d="M21 12v2a4 4 0 0 1-4 4H3"/>
-      </svg>
-    </button>
-    <button data-act="hard" data-aria="btnHard">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="6 4 12 10 18 4"/><polyline points="6 11 12 17 18 11"/><line x1="5" y1="21" x2="19" y2="21"/>
+        <polyline points="3 4 3 10 9 10"/><path d="M5.4 14.5A8 8 0 1 0 7 6.3L3 10"/>
       </svg>
     </button>
     <button data-act="left" data-aria="btnLeft">
@@ -209,14 +288,19 @@
         <polyline points="15 5 8 12 15 19"/>
       </svg>
     </button>
+    <button data-act="right" data-aria="btnRight">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="9 5 16 12 9 19"/>
+      </svg>
+    </button>
     <button data-act="soft" data-aria="btnSoft">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <line x1="12" y1="4" x2="12" y2="18"/><polyline points="6 13 12 19 18 13"/>
       </svg>
     </button>
-    <button data-act="right" data-aria="btnRight">
+    <button data-act="hard" data-aria="btnHard">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="9 5 16 12 9 19"/>
+        <polyline points="6 4 12 10 18 4"/><polyline points="6 11 12 17 18 11"/><line x1="5" y1="21" x2="19" y2="21"/>
       </svg>
     </button>
   </footer>
@@ -226,6 +310,7 @@
 <div class="overlay" id="overlay-over">
   <div class="sheet">
     <h2 data-str="gameOver"></h2>
+    <p class="sheet-note" id="over-reason"></p>
     <div class="sheet-row"><span data-str="finalScore"></span><span class="v" id="over-score">0</span></div>
     <div class="sheet-row"><span data-str="lines"></span><span class="v" id="over-lines">0</span></div>
     <div class="sheet-row"><span data-str="maxCombo"></span><span class="v" id="over-combo">0</span></div>
@@ -245,12 +330,15 @@
       <span data-str="showButtons"></span>
       <input type="checkbox" id="toggle-buttons" checked>
     </label>
+    <label class="switch">
+      <span data-str="soundOn"></span>
+      <input type="checkbox" id="toggle-sound" checked>
+    </label>
     <h2 data-str="gestureTitle" style="font-size:15px"></h2>
     <div class="sheet-list">
       <div data-str="gestureTap"></div>
       <div data-str="gestureDrag"></div>
       <div data-str="gestureDown"></div>
-      <div data-str="gestureHold"></div>
     </div>
     <p class="sheet-note" data-str="gestureNote"></p>
     <div class="sheet-actions">
@@ -262,6 +350,7 @@
 <script src="config.js"></script>
 <script src="pieces.js"></script>
 <script src="engine.js"></script>
+<script src="sound.js"></script>
 <script src="render.js"></script>
 <script src="input.js"></script>
 <script src="main.js"></script>
